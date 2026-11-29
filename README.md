@@ -4,8 +4,8 @@
 
 Neoficiální klient pro [Sosáč](https://tv.sosac.tv) a [Streamuj.tv](https://www.streamuj.tv). Dvě verze se stejnými funkcemi, obě bez vlastního serveru:
 
-- **Web:** https://oondraa.github.io/OpenSosacTV/ (telefon, tablet, prohlížeč)
-- **Windows:** [stáhnout OpenSosacTV.exe](https://github.com/oondraa/OpenSosacTV/releases/latest/download/OpenSosacTV.exe), program v Rustu
+- **Web:** https://lackovicj.github.io/OpenSosacTV/ (telefon, tablet, prohlížeč)
+- **Windows:** [stáhnout OpenSosacTV.exe](https://github.com/lackovicj/OpenSosacTV/releases/latest/download/OpenSosacTV.exe), program v Rustu
 
 ## Instalace
 

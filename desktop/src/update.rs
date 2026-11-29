@@ -11,7 +11,7 @@ use std::time::Duration;
 use eframe::egui;
 use serde::Deserialize;
 
-const LATEST: &str = "https://api.github.com/repos/oondraa/OpenSosacTV/releases/latest";
+const LATEST: &str = "https://api.github.com/repos/lackovicj/OpenSosacTV/releases/latest";
 const EXE_ASSET: &str = "OpenSosacTV.exe";
 const SUMS_ASSET: &str = "SHA256SUMS.txt";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
