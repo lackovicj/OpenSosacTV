@@ -7,16 +7,11 @@ import { VitePWA } from 'vite-plugin-pwa';
 // lokálně se jede z kořene.
 const base = process.env.BASE_PATH ?? '/';
 
-// Android appka (android/) si web nese v sobě: bez service workeru, výstup
-// rovnou do jejích assetů.
-const android = process.env.BUILD_TARGET === 'android';
-
 export default defineConfig({
   base,
   plugins: [
     react(),
     VitePWA({
-      disable: android,
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg', 'apple-touch-icon.png'],
       manifest: {
@@ -58,7 +53,6 @@ export default defineConfig({
     }),
   ],
   build: {
-    ...(android && { outDir: 'android/app/src/main/assets/www', emptyOutDir: true }),
     rollupOptions: {
       input: {
         main: resolve(import.meta.dirname, 'index.html'),

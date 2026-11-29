@@ -1,11 +1,10 @@
 .gradle/
 build/
+build.nosync/
 local.properties
 .idea/
 *.iml
 .kotlin/
-# Web se do assetů sestaví z kořene repa (npm run build:android).
-app/src/main/assets/www/
 *.apk
 *.jks
 *.keystore

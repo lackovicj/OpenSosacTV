@@ -1,0 +1,642 @@
+package io.github.lackovicj.opensosactv.ui.screens
+
+import android.content.Context
+import android.net.Uri
+import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.PlayerView
+import androidx.tv.material3.Button
+import androidx.tv.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import io.github.lackovicj.opensosactv.api.Kind
+import io.github.lackovicj.opensosactv.api.MediaItem
+import io.github.lackovicj.opensosactv.api.StreamOptions
+import io.github.lackovicj.opensosactv.api.StreamVariant
+import io.github.lackovicj.opensosactv.api.SubtitleTrack
+import io.github.lackovicj.opensosactv.api.findNextEpisode
+import io.github.lackovicj.opensosactv.api.formatEpisodeCode
+import io.github.lackovicj.opensosactv.api.md5
+import io.github.lackovicj.opensosactv.api.normalizePosition
+import io.github.lackovicj.opensosactv.api.pickSubtitle
+import io.github.lackovicj.opensosactv.api.pickVariant
+import io.github.lackovicj.opensosactv.api.resumePosition
+import io.github.lackovicj.opensosactv.data.AppModel
+import io.github.lackovicj.opensosactv.ui.Accent
+import io.github.lackovicj.opensosactv.ui.Ink2
+import io.github.lackovicj.opensosactv.ui.LocalApp
+import io.github.lackovicj.opensosactv.ui.LocalNav
+import io.github.lackovicj.opensosactv.ui.Route
+import io.github.lackovicj.opensosactv.ui.components.Chip
+import io.github.lackovicj.opensosactv.ui.components.Spinner
+import io.github.lackovicj.opensosactv.ui.components.formatClock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import androidx.media3.common.MediaItem as ExoItem
+
+private sealed interface Phase {
+    data object Preparing : Phase
+    data object Ready : Phase
+    data class Failed(val message: String) : Phase
+}
+
+/** Vše, co je potřeba k přehrávání jednoho titulu. */
+private class Session(
+    val item: MediaItem,
+    val options: StreamOptions,
+    var variant: StreamVariant,
+    var url: String,
+    var subtitle: SubtitleTrack?,
+    var subtitleFile: File?,
+    val next: MediaItem?,
+)
+
+@OptIn(UnstableApi::class)
+@Composable
+fun PlayerScreen(route: Route.Play) {
+    val app = LocalApp.current
+    val nav = LocalNav.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val player = remember {
+        ExoPlayer.Builder(context)
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(10_000)
+            .build()
+    }
+    var phase by remember(route) { mutableStateOf<Phase>(Phase.Preparing) }
+    var session by remember(route) { mutableStateOf<Session?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+
+    var isPlaying by remember { mutableStateOf(false) }
+    /** Uživatel chce přehrávat (false = sám pozastavil). */
+    var wantsPlay by remember { mutableStateOf(true) }
+    var buffering by remember { mutableStateOf(true) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var overlay by remember { mutableStateOf(true) }
+    var overlayToken by remember { mutableIntStateOf(0) }
+    var panel by remember { mutableStateOf(false) }
+    var seekTarget by remember { mutableStateOf<Long?>(null) }
+    var warning by remember(route) { mutableStateOf<String?>(null) }
+    val reporter = remember(route) { ProgressReporter(app, route.item) }
+    val rootFocus = remember { FocusRequester() }
+
+    fun showOverlay() {
+        overlay = true
+        overlayToken++
+    }
+
+    fun currentDurationSec(): Int {
+        val d = player.duration
+        return if (d != C.TIME_UNSET && d > 0) (d / 1000).toInt() else (session?.item?.duration ?: 0)
+    }
+
+    // ------------------------------------------------------------ příprava
+    LaunchedEffect(route, attempt) {
+        phase = Phase.Preparing
+        try {
+            val s = prepare(app, context, route)
+            session = s
+            warning = s.options.warning
+            val start = if (route.fromStart) 0 else resumePosition(s.item)
+            player.setMediaItem(buildItem(s), start * 1000L)
+            player.prepare()
+            player.playWhenReady = true
+            phase = Phase.Ready
+            showOverlay()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            phase = Phase.Failed(e.message ?: "Přehrávání se nepodařilo připravit")
+        }
+    }
+
+    // ------------------------------------------------- stav přehrávače
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                if (!playing) {
+                    reporter.flush(player.currentPosition, currentDurationSec())
+                    showOverlay()
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                wantsPlay = playWhenReady
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                buffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_ENDED) {
+                    reporter.flush(Long.MAX_VALUE, currentDurationSec())
+                    val next = session?.next
+                    if (next != null) nav.replace(Route.Play(next, fromStart = true)) else nav.pop()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                phase = Phase.Failed("Video se nepodařilo přehrát (${error.errorCodeName}).")
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            reporter.flush(player.currentPosition, currentDurationSec(), force = true)
+            player.removeListener(listener)
+            player.release()
+            app.invalidate("rows-")
+        }
+    }
+
+    // Pozice pro UI a průběžné ukládání (max jednou za 30 s).
+    LaunchedEffect(player) {
+        while (isActive) {
+            positionMs = player.currentPosition
+            durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: ((session?.item?.duration ?: 0) * 1000L)
+            if (player.isPlaying) reporter.tick(player.currentPosition, currentDurationSec())
+            delay(if (overlay) 500 else 2000)
+        }
+    }
+
+    // Ovládání se samo schová, když video hraje.
+    LaunchedEffect(overlayToken, isPlaying, panel) {
+        if (panel) return@LaunchedEffect
+        delay(4000)
+        if (isPlaying && seekTarget == null) overlay = false
+    }
+
+    LaunchedEffect(warning) {
+        if (warning != null) {
+            delay(10_000)
+            warning = null
+        }
+    }
+
+    LaunchedEffect(phase) {
+        if (phase == Phase.Ready || phase == Phase.Preparing) runCatching { rootFocus.requestFocus() }
+    }
+
+    BackHandler {
+        when {
+            panel -> {
+                panel = false
+                runCatching { rootFocus.requestFocus() }
+            }
+            else -> nav.pop()
+        }
+    }
+
+    // --------------------------------------------------------------- akce
+    fun seekBy(deltaMs: Long) {
+        val base = seekTarget ?: player.currentPosition
+        val max = (durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE) - 1000
+        seekTarget = (base + deltaMs).coerceIn(0, max)
+        showOverlay()
+    }
+
+    fun commitSeek() {
+        seekTarget?.let {
+            player.seekTo(it)
+            positionMs = it
+        }
+        seekTarget = null
+        showOverlay()
+    }
+
+    fun togglePlay() {
+        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+        player.playWhenReady = !player.playWhenReady
+        showOverlay()
+    }
+
+    fun reload(change: suspend (Session) -> Unit) {
+        val s = session ?: return
+        scope.launch {
+            val pos = player.currentPosition
+            try {
+                change(s)
+                player.setMediaItem(buildItem(s), pos)
+                player.prepare()
+                player.playWhenReady = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                warning = e.message
+            }
+        }
+    }
+
+    fun onKey(event: androidx.compose.ui.input.key.KeyEvent): Boolean {
+        if (phase != Phase.Ready || panel) return false
+        val native = event.nativeKeyEvent
+        val down = event.type == KeyEventType.KeyDown
+        val repeat = native.repeatCount
+        // Držení šipky zrychluje: 10 s, po chvíli 30 s, pak 60 s.
+        val step = when {
+            repeat < 6 -> 10_000L
+            repeat < 20 -> 30_000L
+            else -> 60_000L
+        }
+        return when (native.keyCode) {
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+                if (down && repeat == 0) togglePlay()
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                if (down) { player.play(); showOverlay() }
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {
+                if (down) { player.pause(); showOverlay() }
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                if (down) seekBy(-step) else commitSeek()
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                if (down) seekBy(step) else commitSeek()
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                if (down) showOverlay()
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_MENU -> {
+                if (down && repeat == 0) {
+                    panel = true
+                    showOverlay()
+                }
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                if (down) session?.next?.let { nav.replace(Route.Play(it, fromStart = true)) }
+                true
+            }
+            else -> false
+        }
+    }
+
+    // ----------------------------------------------------------------- UI
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(rootFocus)
+            .onPreviewKeyEvent(::onKey)
+            .focusable(),
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    this.player = player
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    keepScreenOn = true
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    subtitleView?.apply {
+                        setStyle(
+                            CaptionStyleCompat(
+                                android.graphics.Color.WHITE,
+                                android.graphics.Color.TRANSPARENT,
+                                android.graphics.Color.TRANSPARENT,
+                                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                android.graphics.Color.BLACK,
+                                null,
+                            ),
+                        )
+                        setFractionalTextSize(0.058f)
+                        setBottomPaddingFraction(0.06f)
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        val item = session?.item ?: route.item
+        when (val p = phase) {
+            is Phase.Preparing -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Spinner(size = 48.dp)
+                Text(titleOf(item), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 18.dp))
+                Text("Připravuji přehrávání…", color = Ink2, style = MaterialTheme.typography.bodyMedium)
+            }
+            is Phase.Failed -> FailedBox(p.message, onRetry = { attempt++ }, onBack = { nav.pop() })
+            is Phase.Ready -> {
+                if (buffering && wantsPlay) Spinner(Modifier.align(Alignment.Center), size = 48.dp)
+                AnimatedVisibility(overlay || panel, enter = fadeIn(), exit = fadeOut()) {
+                    Controls(
+                        item = item,
+                        paused = !wantsPlay,
+                        positionMs = seekTarget ?: positionMs,
+                        durationMs = durationMs,
+                        seeking = seekTarget != null,
+                    )
+                }
+                if (panel) {
+                    session?.let { s ->
+                        OptionsPanel(
+                            session = s,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                            onVariant = { v ->
+                                panel = false
+                                runCatching { rootFocus.requestFocus() }
+                                reload { it.variant = v; it.url = app.streamuj.resolve(v) }
+                            },
+                            onSubtitle = { t ->
+                                panel = false
+                                runCatching { rootFocus.requestFocus() }
+                                reload { it.subtitle = t; it.subtitleFile = t?.let { track -> subtitleFile(app, context, track) } }
+                            },
+                            onNext = { s.next?.let { nav.replace(Route.Play(it, fromStart = true)) } },
+                        )
+                    }
+                }
+            }
+        }
+
+        warning?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp)
+                    .background(Color(0xCC000000), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
+    }
+}
+
+private fun titleOf(item: MediaItem) = if (item.kind == Kind.Episode) item.serialTitle ?: item.title else item.title
+
+@Composable
+private fun Controls(item: MediaItem, paused: Boolean, positionMs: Long, durationMs: Long, seeking: Boolean) {
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxWidth().height(140.dp).background(Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent))))
+        Column(Modifier.padding(start = 48.dp, top = 32.dp)) {
+            Text(titleOf(item), style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (item.kind == Kind.Episode) {
+                Text("${formatEpisodeCode(item.season, item.episode)} · ${item.episodeTitle}", style = MaterialTheme.typography.bodyMedium, color = Ink2)
+            }
+        }
+        if (paused && !seeking) {
+            PlayBadge(Modifier.align(Alignment.Center))
+        }
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(170.dp)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000)))),
+        )
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 48.dp, vertical = 30.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val fraction = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+            Box(Modifier.fillMaxWidth().height(if (seeking) 8.dp else 5.dp).clip(RoundedCornerShape(4.dp)).background(Color(0x40FFFFFF))) {
+                Box(Modifier.fillMaxWidth(fraction).height(8.dp).background(Accent))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(formatClock(positionMs / 1000), style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "OK pauza   ◀ ▶ posun   ▼ zvuk, titulky, další díl",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ink2,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(if (durationMs > 0) "-" + formatClock((durationMs - positionMs) / 1000) else "", style = MaterialTheme.typography.titleSmall)
+            }
+        }
+    }
+}
+
+/** Pozastaveno: velká ikona Přehrát uprostřed. */
+@Composable
+private fun PlayBadge(modifier: Modifier) {
+    Box(modifier.size(84.dp).background(Color(0x99000000), RoundedCornerShape(42.dp)), contentAlignment = Alignment.Center) {
+        Icon(Icons.Filled.PlayArrow, contentDescription = "Pozastaveno", tint = Color.White, modifier = Modifier.size(48.dp))
+    }
+}
+
+@Composable
+private fun OptionsPanel(
+    session: Session,
+    modifier: Modifier,
+    onVariant: (StreamVariant) -> Unit,
+    onSubtitle: (SubtitleTrack?) -> Unit,
+    onNext: () -> Unit,
+) {
+    val first = remember { FocusRequester() }
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(Color(0xF0101014))
+            .padding(horizontal = 48.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Zvuk a kvalita", style = MaterialTheme.typography.titleSmall, color = Ink2)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+            items(session.options.variants, key = { it.resolveUrl }) { v ->
+                val selected = v == session.variant
+                Chip(v.label, selected = selected, onClick = { onVariant(v) }, modifier = if (selected) Modifier.focusRequester(first) else Modifier)
+            }
+        }
+        if (session.options.subtitles.isNotEmpty()) {
+            Text("Titulky", style = MaterialTheme.typography.titleSmall, color = Ink2)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+                item { Chip("Vypnuté", selected = session.subtitle == null, onClick = { onSubtitle(null) }) }
+                items(session.options.subtitles, key = { it.url }) { t ->
+                    Chip("${t.language} · ${t.label}", selected = t == session.subtitle, onClick = { onSubtitle(t) })
+                }
+            }
+        }
+        session.next?.let { next ->
+            Button(onClick = onNext) { Text("Další díl: ${formatEpisodeCode(next.season, next.episode)} ${next.episodeTitle.orEmpty()}") }
+        }
+    }
+    LaunchedEffect(Unit) { withFrameNanos { }; runCatching { first.requestFocus() } }
+}
+
+@Composable
+private fun FailedBox(message: String, onRetry: () -> Unit, onBack: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            Text(message, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 520.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Button(onClick = onRetry, modifier = Modifier.focusRequester(focus)) { Text("Zkusit znovu") }
+                Button(onClick = onBack) { Text("Zpět") }
+            }
+        }
+    }
+    LaunchedEffect(message) { withFrameNanos { }; runCatching { focus.requestFocus() } }
+}
+
+// ------------------------------------------------------------- logika
+
+private suspend fun prepare(app: AppModel, context: Context, route: Route.Play): Session {
+    val item = route.item
+    // Čerstvá data kvůli aktuální pozici (mohla se změnit na jiném zařízení).
+    val fresh = if (app.isLoggedIn) {
+        runCatching { if (item.kind == Kind.Movie) app.sosac.movie(item.id) else app.sosac.episode(item.id) }.getOrNull()
+            ?.let { it.copy(serialTitle = it.serialTitle ?: item.serialTitle, serialId = it.serialId ?: item.serialId) }
+            ?: item
+    } else {
+        item
+    }
+    val streamId = fresh.streamId ?: item.streamId ?: throw IllegalStateException("Titul nemá přiřazený stream.")
+    // Bez účtu Streamuj pustí jen ukázku, upozornění přijde ve StreamOptions.warning.
+
+    val prefs = app.preferences
+    val options = app.streamuj.streamOptions(streamId)
+    val variant = pickVariant(options.variants, prefs.languages, prefs.quality)
+        ?: throw IllegalStateException(options.warning ?: "Žádný dostupný stream.")
+    val url = app.streamuj.resolve(variant)
+    val subtitle = if (prefs.autoSubtitles) pickSubtitle(options, variant, prefs.languages) else null
+    val subFile = subtitle?.let { runCatching { subtitleFile(app, context, it) }.getOrNull() }
+
+    val next = if (fresh.kind == Kind.Episode) {
+        fresh.serialId?.let { sid ->
+            runCatching { app.sosac.serialEpisodes(sid, fresh.serialTitle) }.getOrNull()?.let { findNextEpisode(it, fresh) }
+        }
+    } else {
+        null
+    }
+    return Session(fresh, options, variant, url, subtitle, subFile, next)
+}
+
+/** Titulky převedené do UTF-8 v cache (ExoPlayer čte SRT jen jako UTF-8). */
+private suspend fun subtitleFile(app: AppModel, context: Context, track: SubtitleTrack): File {
+    val text = app.streamuj.subtitleText(track)
+    return withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "subtitles").apply { mkdirs() }
+        val ext = if (text.trimStart().startsWith("WEBVTT")) "vtt" else "srt"
+        File(dir, "${md5(track.url)}.$ext").apply { writeText(text, Charsets.UTF_8) }
+    }
+}
+
+private fun buildItem(s: Session): ExoItem = ExoItem.Builder()
+    .setUri(s.url)
+    .apply {
+        val file = s.subtitleFile
+        if (file != null) {
+            val mime = if (file.extension == "vtt") MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
+            setSubtitleConfigurations(
+                listOf(
+                    ExoItem.SubtitleConfiguration.Builder(Uri.fromFile(file))
+                        .setMimeType(mime)
+                        .setLanguage("cs")
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED)
+                        .build(),
+                ),
+            )
+        }
+    }
+    .build()
+
+/**
+ * Ukládá pozici na Sosáč jako Kodi plugin: během přehrávání max jednou za
+ * 30 s, hned při pauze a odchodu. Zápis běží v rozsahu aplikace, takže
+ * doběhne i po zavření přehrávače.
+ */
+private class ProgressReporter(private val app: AppModel, private val item: MediaItem) {
+    private var lastSentAt = 0L
+    private var lastSent = -1
+
+    fun tick(positionMs: Long, durationSec: Int) {
+        if (System.currentTimeMillis() - lastSentAt < 30_000) return
+        flush(positionMs, durationSec)
+    }
+
+    fun flush(positionMs: Long, durationSec: Int, force: Boolean = false) {
+        if (!app.isLoggedIn || positionMs < 0) return
+        val sec = if (positionMs == Long.MAX_VALUE) durationSec else (positionMs / 1000).toInt()
+        if (sec < 5 && !force) return
+        val value = normalizePosition(sec, durationSec)
+        if (kotlin.math.abs(value - lastSent) < 5) return
+        lastSentAt = System.currentTimeMillis()
+        lastSent = value
+        val api = app.sosac
+        val kind = if (item.kind == Kind.Movie) Kind.Movie else Kind.Episode
+        app.scope.launch {
+            runCatching { api.saveWatchingTime(kind, item.id, value) }.onFailure {
+                lastSent = -1
+                lastSentAt = 0
+            }
+        }
+    }
+}

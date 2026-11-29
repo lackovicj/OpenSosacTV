@@ -11,13 +11,26 @@
  */
 export type InputMode = 'keys' | 'pointer';
 
+/**
+ * Android appka na televizi (android/) se hlásí v user agentu. TV hlásí
+ * `hover: none` jako telefon, ale ovládá se jen ovladačem.
+ */
+export const isTvApp = typeof navigator !== 'undefined' && /\bOpenSosacTV-TV\b/.test(navigator.userAgent);
+
+/**
+ * Odlehčený režim pro slabé TV (Xiaomi TV Stick a spol.): bez rozmazání,
+ * zrna, 3D náklonu a velkých animací. Styly v app.css pod html[data-lite].
+ */
+export const isLite = isTvApp;
+if (isLite && typeof document !== 'undefined') document.documentElement.dataset.lite = '';
+
 let mode: InputMode =
-  typeof matchMedia !== 'undefined' && matchMedia('(hover: none), (pointer: coarse)').matches ? 'pointer' : 'keys';
+  !isTvApp && typeof matchMedia !== 'undefined' && matchMedia('(hover: none), (pointer: coarse)').matches ? 'pointer' : 'keys';
 
 const NAV_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Backspace', 'GoBack', 'BrowserBack']);
 
 function set(next: InputMode) {
-  if (next === mode) return;
+  if (next === mode || (isTvApp && next === 'pointer')) return;
   mode = next;
   document.documentElement.dataset.input = next;
 }

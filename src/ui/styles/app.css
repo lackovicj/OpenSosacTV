@@ -1081,3 +1081,37 @@ img { display: block; }
   .embed__bar .player__title b { font-size: 1rem; }
   .embed__hint { display: none; }
 }
+
+/* ====================== Odlehčený režim (slabé TV) ====================== */
+/* Android appka na TV (src/ui/input.ts). Šetří GPU a paměť: žádné rozmazání,
+   zrno, masky, vrstvy navíc ani velké stíny; fokus zůstává dobře vidět. */
+
+html[data-lite] .grain { display: none; }
+html[data-lite] .nav,
+html[data-lite] .sheet,
+html[data-lite] .toast,
+html[data-lite] .tabbar,
+html[data-lite] .mback {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: rgba(22, 22, 26, 0.96);
+  box-shadow: none;
+}
+html[data-lite] .home__rows { mask-image: none; -webkit-mask-image: none; }
+
+/* Animace při vstupu (rise má blur) a shimmer kostry vypnuté, spinner zůstává. */
+html[data-lite] *:not(.spinner) { animation: none !important; }
+html[data-lite] .skeleton { background: #16161a; }
+
+/* Pozadí: jen krátké prolnutí, bez pomalého zoomu přes celou obrazovku. */
+html[data-lite] .stage__img { transform: none; transition: opacity 200ms linear; }
+
+/* Karty: bez trvalých vrstev, náklonu, lesku a rozmazaného stínu. */
+html[data-lite] .card { will-change: auto; transform: none; transition: transform 120ms ease-out; }
+html[data-lite] .card.is-focused { transform: scale(1.06); }
+html[data-lite] .card__frame { transition: none; }
+html[data-lite] .card__frame::after { display: none; }
+html[data-lite] .card.is-focused .card__frame { box-shadow: 0 0 0 0.1875rem #fff; }
+html[data-lite] .card__frame img { transition: none; }
+html[data-lite] .btn.is-focused { box-shadow: 0 0 0 0.1875rem rgba(255, 255, 255, 0.9); }
+html[data-lite] .screen, html[data-lite] .home__rows { scroll-behavior: auto; }

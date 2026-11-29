@@ -1,4 +1,6 @@
+import { useEffect, useRef } from 'react';
 import { CaretLeftIcon, SkipForwardIcon } from '@phosphor-icons/react';
+import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { useEpisode, useMovie, useRemoteKeys, useSerial, useServices } from '../../app';
 import { findNextEpisode, formatEpisodeCode } from '../../api';
 import type { PlayableItem } from '../../api';
@@ -7,6 +9,7 @@ import { FocusGroup } from '../components/focus';
 import { play, recallItem } from '../itemStore';
 import { goBack } from '../router';
 import { useInitialFocus } from '../chrome';
+import { isPointerMode, isTvApp } from '../input';
 
 interface Props {
   kind: 'movie' | 'episode';
@@ -38,12 +41,38 @@ function EmbedPlayer(props: Props) {
   const { item, serial, title, subtitle, error } = usePlayerItem(props);
   const next = item?.kind === 'episode' && serial.detail ? findNextEpisode(serial.detail, item) : undefined;
 
+  const frameRef = useRef<HTMLIFrameElement>(null);
+
+  // Ovladač: přehrávač je cizí rám, klávesy do něj jdou jen když má fokus.
+  // V Android appce na TV v něm běží skript (MainActivity), který ovládá video
+  // a šipkou nahoru vrátí fokus sem na lištu.
+  const focusFrame = () => {
+    if (isPointerMode()) return false;
+    frameRef.current?.focus();
+    return true;
+  };
+  const focusBar = () => {
+    frameRef.current?.blur();
+    window.focus();
+    void setFocus('embed-back');
+    document.querySelector<HTMLElement>('.embed__bar button')?.focus({ preventScroll: true });
+  };
+
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.source === frameRef.current?.contentWindow && (e.data as { type?: string } | null)?.type === 'opensosac:up') focusBar();
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
   useInitialFocus(['embed-back'], [item?.id]);
   useRemoteKeys((key) => {
     if (key === 'back') {
       goBack();
       return true;
     }
+    if (key === 'down') return focusFrame();
   });
 
   const src = item?.streamId
@@ -59,7 +88,11 @@ function EmbedPlayer(props: Props) {
           {subtitle && <span>{subtitle}</span>}
         </div>
         <span className="player__spacer" />
-        <span className="note embed__hint">Přehrávač Streamuj · celé filmy, když jsi v prohlížeči přihlášený na streamuj.tv</span>
+        <span className="note embed__hint">
+          {isTvApp
+            ? 'OK přehrát/pauza · ◀ ▶ posun · ▼ celá obrazovka · ▲ sem na lištu'
+            : 'Přehrávač Streamuj · celé filmy, když jsi v prohlížeči přihlášený na streamuj.tv'}
+        </span>
         {next && (
           <Button
             label="Další díl"
@@ -70,7 +103,10 @@ function EmbedPlayer(props: Props) {
       </FocusGroup>
       {src ? (
         <iframe
+          ref={frameRef}
           key={src}
+          // Na TV rovnou do přehrávače, ať jde hned pustit tlačítkem OK.
+          onLoad={() => isTvApp && focusFrame()}
           className="embed__frame"
           src={src}
           title={title ?? 'Přehrávač'}

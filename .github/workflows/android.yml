@@ -1,17 +1,12 @@
 name: Android APK
 
-# Sestaví OpenSosacTV.apk (web přibalený ve WebView) a nahraje ho jako artefakt
-# běhu (Actions → Android APK → Artifacts).
+# Sestaví OpenSosacTV.apk (nativní aplikace pro Android TV, android/) a nahraje
+# ho jako artefakt běhu (Actions → Android APK → Artifacts).
 on:
   push:
     branches: [main]
     paths:
       - 'android/**'
-      - 'src/**'
-      - 'public/**'
-      - 'index.html'
-      - 'package*.json'
-      - 'vite.config.ts'
       - '.github/workflows/android.yml'
   workflow_dispatch:
 
@@ -23,18 +18,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-
-      - run: npm ci
-      - run: npm run build:android
 
       # Volitelný vlastní podpisový klíč ze secrets. Bez něj se APK podepíše
       # debug klíčem runneru a přes starší verzi se nenainstaluje.
@@ -54,8 +42,8 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          ./gradlew assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk OpenSosacTV.apk
+          ./gradlew testReleaseUnitTest assembleRelease --no-daemon
+          cp build.nosync/app/outputs/apk/release/app-release.apk OpenSosacTV.apk
 
       - uses: actions/upload-artifact@v4
         with:

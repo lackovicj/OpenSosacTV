@@ -2,7 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { FocusContext, useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { FocusableComponentLayout, FocusDetails } from '@noriginmedia/norigin-spatial-navigation';
-import { isPointerMode } from '../input';
+import { isLite, isPointerMode } from '../input';
 
 export type ScrollMode = 'row' | 'nearest' | 'center' | 'none';
 
@@ -17,7 +17,8 @@ export function scrollToFocus(el: Element | null | undefined, mode: ScrollMode, 
   if (!el || mode === 'none') return;
   // Myš a dotyk: obsah pod kurzorem neposouvat, uživatel scrolluje sám (viz input.ts).
   if (isPointerMode() || (details as { event?: Event } | undefined)?.event?.type === 'mouseenter') return;
-  const behavior: ScrollBehavior = 'smooth';
+  // Slabé TV: plynulý scroll při každém kroku šipkou trhá, skok je svižnější.
+  const behavior: ScrollBehavior = isLite ? 'auto' : 'smooth';
   if (mode === 'row') {
     // Jen vodorovně v rámci řady. Svislou polohu řídí rodič (řada se zarovná
     // pod billboard); scrollIntoView by ji přebil "nejbližší" pozicí.

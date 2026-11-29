@@ -11,7 +11,8 @@ Neoficiální klient pro [Sosáč](https://tv.sosac.tv) a [Streamuj.tv](https://
 
 - **Windows:** stáhni `OpenSosacTV.exe` a spusť ho, instalace není potřeba. Nové verze si stáhne sám (Profil → Aktualizace).
 - **iPhone:** Safari → Sdílet → Přidat na plochu
-- **Android:** nainstaluj `OpenSosacTV.apk` (povolit instalaci z neznámých zdrojů), nebo Chrome → ⋮ → Nainstalovat aplikaci
+- **Android TV / Google TV:** nainstaluj `OpenSosacTV.apk` (povolit instalaci z neznámých zdrojů)
+- **Android telefon:** stejné APK, nebo web: Chrome → ⋮ → Nainstalovat aplikaci
 
 ## Přihlášení
 
@@ -34,15 +35,17 @@ npm run build
 
 Push do `main` se automaticky nasadí na GitHub Pages.
 
-### Android (`android/`)
+### Android TV (`android/`)
 
-Kotlin a WebView, web je přibalený v APK (bez service workeru), takže nepotřebuje GitHub Pages. Funguje na telefonu, tabletu i Android TV. Potřebuje JDK 17 a Android SDK (nebo Android Studio).
+Nativní aplikace v Kotlinu (Compose for TV, přehrávač Media3 ExoPlayer) pro ovládání dálkovým ovladačem: boční menu, řady plakátů s velkým pozadím, detail se sériemi a epizodami, přehrávač s výběrem zvuku, kvality, titulků a dalšího dílu. Pozici přehrávání a „Chci vidět“ ukládá na Sosáč. Pro celé filmy je potřeba účet Streamuj.tv s VIP, bez něj se přehraje jen ukázka. Běží i na telefonu a tabletu (na šířku).
 
 ```bash
-npm run build:android                # web do android/app/src/main/assets/www
-cd android && ./gradlew assembleRelease
-# APK: android/app/build/outputs/apk/release/app-release.apk
+cd android
+./gradlew testReleaseUnitTest assembleRelease
+# APK: android/build.nosync/app/outputs/apk/release/app-release.apk
 ```
+
+Potřebuje JDK 17 a Android SDK (nebo Android Studio). Výstupy buildu jsou ve složce `build.nosync`, kterou nesynchronizuje iCloud (jinak vytváří kopie „soubor 2.xml“ a build padá).
 
 Push do `main` sestaví APK i v GitHub Actions (Actions → Android APK → Artifacts). Bez secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` a `ANDROID_KEY_PASSWORD` se podepíše debug klíčem a novou verzi pak nejde nainstalovat přes starou bez odinstalace.
 

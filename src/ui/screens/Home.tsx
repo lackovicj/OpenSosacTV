@@ -9,7 +9,7 @@ import { useStage } from '../components/Backdrop';
 import { LanguageTags, MetaLine } from '../components/Meta';
 import { Row } from '../components/Row';
 import { useChrome } from '../chrome';
-import { isPointerMode } from '../input';
+import { isLite, isPointerMode } from '../input';
 import { openDetail, play } from '../itemStore';
 import { useIsPhone } from '../useIsPhone';
 import { navigate } from '../router';
@@ -66,13 +66,23 @@ export function Home() {
   const onRowFocus = useCallback(
     (el: HTMLElement, index: number) => {
       const container = rowsRef.current;
-      if (container) container.scrollTo({ top: el.offsetTop - container.offsetTop, behavior: 'smooth' });
+      if (container) container.scrollTo({ top: el.offsetTop - container.offsetTop, behavior: isLite ? 'auto' : 'smooth' });
       setTucked(index > 0);
     },
     [setTucked],
   );
 
   useEffect(() => () => setTucked(false), [setTucked]);
+
+  // Slabé TV: billboard přepnout až když se fokus na kartě zastaví, ne při
+  // každém kroku držené šipky (každá změna = nové texty a obrázek).
+  const heroTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const onFocusItem = useCallback((item: MediaItem) => {
+    if (!isLite) return setHero(item);
+    clearTimeout(heroTimer.current);
+    heroTimer.current = setTimeout(() => setHero(item), 280);
+  }, []);
+  useEffect(() => () => clearTimeout(heroTimer.current), []);
 
   // Kolečko nad billboardem posouvá řady pod ním (billboard sám nescrolluje).
   const onHeroWheel = useCallback((e: WheelEvent) => {
@@ -95,7 +105,7 @@ export function Home() {
             def={r}
             index={i}
             onStatus={onRowStatus}
-            onFocusItem={phone ? undefined : setHero}
+            onFocusItem={phone ? undefined : onFocusItem}
             onRowFocus={onRowFocus}
             queuedIds={r.source === 'serial' ? queuedSerials : queuedMovies}
           />

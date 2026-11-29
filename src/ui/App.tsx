@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { getCurrentFocusKey, init as initSpatialNavigation, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import { ROOT_FOCUS_KEY, doesFocusableExist, getCurrentFocusKey, init as initSpatialNavigation, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { useRemoteKeys, useServices } from '../app';
 import { storage } from '../lib/storage';
 import { StageProvider } from './components/Backdrop';
@@ -29,6 +29,21 @@ initSpatialNavigation({
   throttle: 110,
   throttleKeypresses: true,
 });
+
+// Šipka, když nic nemá fokus (start na TV, po dotyku či myši): první stisk
+// jen zvýrazní první prvek, aby ovladač vždy měl čím hýbat.
+window.addEventListener(
+  'keydown',
+  (e) => {
+    if (!e.key.startsWith('Arrow')) return;
+    const current = getCurrentFocusKey();
+    if (current && current !== ROOT_FOCUS_KEY && doesFocusableExist(current)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    setFocus(ROOT_FOCUS_KEY);
+  },
+  { capture: true },
+);
 
 export function App() {
   return (
