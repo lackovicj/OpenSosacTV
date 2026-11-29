@@ -57,7 +57,12 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import io.github.lackovicj.opensosactv.BuildConfig
+import kotlinx.coroutines.runBlocking
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -122,12 +127,24 @@ fun PlayerScreen(route: Route.Play) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val stream = remember { StreamUrl() }
     val player = remember {
+        // Video jde přes ChunkedDataSource (Streamuj neumí otevřené rozsahy),
+        // titulky ze souboru přes DefaultDataSource.
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent("OpenSosacTV/${BuildConfig.VERSION_NAME} (Android)")
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+        val data = DefaultDataSource.Factory(context, ChunkedDataSource.Factory(http, stream))
         ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(data))
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
     }
+    /** Kde přehrávání skončilo, pro „Zkusit znovu“ po chybě. */
+    var resumeAfterErrorMs by remember(route) { mutableLongStateOf(-1L) }
     var phase by remember(route) { mutableStateOf<Phase>(Phase.Preparing) }
     var session by remember(route) { mutableStateOf<Session?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
@@ -163,8 +180,14 @@ fun PlayerScreen(route: Route.Play) {
             val s = prepare(app, context, route)
             session = s
             warning = s.options.warning
-            val start = if (route.fromStart) 0 else resumePosition(s.item)
-            player.setMediaItem(buildItem(s), start * 1000L)
+            stream.url = s.url
+            stream.refresh = { runBlocking { app.streamuj.resolve(s.variant) } }
+            val startMs = when {
+                resumeAfterErrorMs >= 0 -> resumeAfterErrorMs
+                route.fromStart -> 0L
+                else -> resumePosition(s.item) * 1000L
+            }
+            player.setMediaItem(buildItem(s), startMs)
             player.prepare()
             player.playWhenReady = true
             phase = Phase.Ready
@@ -201,7 +224,9 @@ fun PlayerScreen(route: Route.Play) {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                phase = Phase.Failed("Video se nepodařilo přehrát (${error.errorCodeName}).")
+                if (player.currentPosition > 0) resumeAfterErrorMs = player.currentPosition
+                reporter.flush(player.currentPosition, currentDurationSec())
+                phase = Phase.Failed(playbackErrorMessage(error, app.streamuj.hasAccount))
             }
         }
         player.addListener(listener)
@@ -280,6 +305,8 @@ fun PlayerScreen(route: Route.Play) {
             val pos = player.currentPosition
             try {
                 change(s)
+                stream.url = s.url
+                stream.refresh = { runBlocking { app.streamuj.resolve(s.variant) } }
                 player.setMediaItem(buildItem(s), pos)
                 player.prepare()
                 player.playWhenReady = true
@@ -434,6 +461,18 @@ fun PlayerScreen(route: Route.Play) {
             )
         }
     }
+}
+
+private fun playbackErrorMessage(error: PlaybackException, hasAccount: Boolean): String = when {
+    !hasAccount -> "Ukázka skončila. Celé filmy se přehrají s účtem Streamuj.tv s VIP (Profil → Změnit účty)."
+    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+        "Spojení se serverem Streamuj se přerušilo. Zkus to znovu, přehrávání naváže na stejném místě."
+    error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+        "Server Streamuj video odmítl. Zkus to znovu, případně zkontroluj VIP v Profilu."
+    error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ->
+        "Server Streamuj dál video nepustil (bez VIP jen ukázka). Zkontroluj účet v Profilu."
+    else -> "Video se nepodařilo přehrát (${error.errorCodeName}). Zkus to znovu."
 }
 
 private fun titleOf(item: MediaItem) = if (item.kind == Kind.Episode) item.serialTitle ?: item.title else item.title
