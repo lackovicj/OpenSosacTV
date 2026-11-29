@@ -11,7 +11,7 @@ Neoficiální klient pro [Sosáč](https://tv.sosac.tv) a [Streamuj.tv](https://
 
 - **Windows:** stáhni `OpenSosacTV.exe` a spusť ho, instalace není potřeba. Nové verze si stáhne sám (Profil → Aktualizace).
 - **iPhone:** Safari → Sdílet → Přidat na plochu
-- **Android:** Chrome → ⋮ → Nainstalovat aplikaci
+- **Android:** nainstaluj `OpenSosacTV.apk` (povolit instalaci z neznámých zdrojů), nebo Chrome → ⋮ → Nainstalovat aplikaci
 
 ## Přihlášení
 
@@ -33,6 +33,18 @@ npm run build
 ```
 
 Push do `main` se automaticky nasadí na GitHub Pages.
+
+### Android (`android/`)
+
+Kotlin a WebView, web je přibalený v APK (bez service workeru), takže nepotřebuje GitHub Pages. Funguje na telefonu, tabletu i Android TV. Potřebuje JDK 17 a Android SDK (nebo Android Studio).
+
+```bash
+npm run build:android                # web do android/app/src/main/assets/www
+cd android && ./gradlew assembleRelease
+# APK: android/app/build/outputs/apk/release/app-release.apk
+```
+
+Push do `main` sestaví APK i v GitHub Actions (Actions → Android APK → Artifacts). Bez secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` a `ANDROID_KEY_PASSWORD` se podepíše debug klíčem a novou verzi pak nejde nainstalovat přes starou bez odinstalace.
 
 ### Windows (`desktop/`)
 
