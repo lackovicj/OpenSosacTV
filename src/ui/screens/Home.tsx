@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type WheelEvent } from 'react';
 import { doesFocusableExist, getCurrentFocusKey, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { flattenPages, useHomeRow, useHomeRowDefs, useMyQueueIds, useProfileInitial, useProfiles } from '../../app';
 import { isQueuedFor } from '../../lib/profiles';
@@ -74,14 +74,21 @@ export function Home() {
 
   useEffect(() => () => setTucked(false), [setTucked]);
 
+  // Kolečko nad billboardem posouvá řady pod ním (billboard sám nescrolluje).
+  const onHeroWheel = useCallback((e: WheelEvent) => {
+    const container = rowsRef.current;
+    if (!container || container.contains(e.target as Node)) return;
+    container.scrollBy({ top: e.deltaY, behavior: 'instant' });
+  }, []);
+
   return (
-    <div className="home">
+    <div className="home" onWheel={phone ? undefined : onHeroWheel}>
       {phone ? (
         <PhoneHero item={hero} />
       ) : (
         <header className="hero">{hero && <HeroInfo key={`${hero.kind}-${hero.id}`} item={hero} />}</header>
       )}
-      <div className="home__rows no-scrollbar" ref={rowsRef}>
+      <div className="home__rows" ref={rowsRef}>
         {rows.map((r, i) => (
           <HomeRow
             key={r.id}

@@ -58,7 +58,7 @@ export function Browse({ kind }: { kind: 'movie' | 'serial' }) {
   const items: MediaItem[] = flattenPages<MediaItem>(q.data as never);
 
   return (
-    <div className="screen no-scrollbar" key={kind}>
+    <div className="screen" key={kind}>
       <header className="page-head">
         <h1 className="display display--md">{kind === 'movie' ? 'Filmy' : 'Seriály'}</h1>
       </header>

@@ -92,7 +92,7 @@ export function MyList() {
   const empty = rows.every((r) => r.q.isSuccess && r.items.length === 0);
 
   return (
-    <div className="screen no-scrollbar" style={{ paddingTop: '8rem' }}>
+    <div className="screen" style={{ paddingTop: '8rem' }}>
       {rows.map((r, i) => (
         <Row
           key={r.id}

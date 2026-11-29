@@ -79,6 +79,21 @@ img { display: block; }
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
 
+/* Viditelný svislý posuvník na obrazovkách, které se scrollují. */
+.screen, .home__rows, .home {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+}
+.screen::-webkit-scrollbar, .home__rows::-webkit-scrollbar, .home::-webkit-scrollbar { width: 10px; }
+.screen::-webkit-scrollbar-track, .home__rows::-webkit-scrollbar-track, .home::-webkit-scrollbar-track { background: transparent; }
+.screen::-webkit-scrollbar-thumb, .home__rows::-webkit-scrollbar-thumb, .home::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.28);
+  border-radius: 10px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.screen::-webkit-scrollbar-thumb:hover, .home__rows::-webkit-scrollbar-thumb:hover, .home::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, 0.5); }
+
 /* Jemné zrno přes celé UI: fixní vrstva, žádné repainty při scrollu. */
 .grain {
   position: fixed;

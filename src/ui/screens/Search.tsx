@@ -22,7 +22,7 @@ export function Search() {
   const nothing = hasQuery && !search.isLoading && !search.movies.length && !search.serials.length;
 
   return (
-    <div className="screen no-scrollbar">
+    <div className="screen">
       <FocusGroup className="search-bar" focusKey="search-bar" onFocusIn={() => setTucked(false)}>
         <div style={{ position: 'relative' }}>
           <MagnifyingGlassIcon weight="light" className="search-bar__icon" />
