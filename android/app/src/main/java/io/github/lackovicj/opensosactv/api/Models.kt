@@ -59,7 +59,12 @@ data class MediaItem(
 
 data class Season(val number: Int, val episodes: List<MediaItem>)
 
-data class SerialDetail(val serialId: Int, val seasons: List<Season>) {
+data class SerialDetail(
+    val serialId: Int,
+    val seasons: List<Season>,
+    /** Metadata seriálu (názvy, rok) z klíče `info`, pokud je API poslalo. */
+    val info: MediaItem? = null,
+) {
     val allEpisodes: List<MediaItem> get() = seasons.flatMap { it.episodes }
 }
 

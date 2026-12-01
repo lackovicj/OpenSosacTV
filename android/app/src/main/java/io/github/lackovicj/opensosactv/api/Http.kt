@@ -31,8 +31,9 @@ object Http {
     private val userAgent = "OpenSosacTV/${BuildConfig.VERSION_NAME} (Android)"
     val JSON = "application/json".toMediaType()
 
-    suspend fun bytes(url: HttpUrl, body: RequestBody? = null): ByteArray {
+    suspend fun bytes(url: HttpUrl, body: RequestBody? = null, headers: Map<String, String> = emptyMap()): ByteArray {
         val request = Request.Builder().url(url).header("User-Agent", userAgent).apply {
+            for ((k, v) in headers) header(k, v)
             if (body != null) post(body)
         }.build()
         val response = try {

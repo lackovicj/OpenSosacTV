@@ -84,8 +84,8 @@ class ApiTest {
         assertEquals("CZ titulky", o.subtitles.single().label)
         assertEquals("Přehraje se pouze část videa.", o.warning)
         val en = o.variants.first { it.language == "EN" }
-        assertEquals("CZ titulky", pickSubtitle(o, en, "CZ")?.label)
-        assertNull(pickSubtitle(o, o.variants.first { it.language == "CZ" }, "CZ"))
+        assertEquals("CZ titulky", pickSubtitle(o.subtitles, en, "CZ")?.label)
+        assertNull(pickSubtitle(o.subtitles, o.variants.first { it.language == "CZ" }, "CZ"))
     }
 
     @Test
@@ -128,12 +128,12 @@ class ApiTest {
             null,
         )
         val en = o.variants[0]
-        assertNull(pickSubtitle(o, en, "EN"))
-        assertEquals("s-sk", pickSubtitle(o, en, "SK")?.url)
+        assertNull(pickSubtitle(o.subtitles, en, "EN"))
+        assertEquals("s-sk", pickSubtitle(o.subtitles, en, "SK")?.url)
         // CZ chybí → slovenské.
-        assertEquals("s-sk", pickSubtitle(o, en, "CZ")?.url)
+        assertEquals("s-sk", pickSubtitle(o.subtitles, en, "CZ")?.url)
         // Zvuk SK a chci CZ: slovenštině rozumím, titulky ne.
-        assertNull(pickSubtitle(o, o.variants[1], "CZ"))
+        assertNull(pickSubtitle(o.subtitles, o.variants[1], "CZ"))
     }
 
     @Test
@@ -147,5 +147,47 @@ class ApiTest {
         assertEquals(listOf(cues[1]), activeCues(cues, 15_500))
         val vtt = parseSubtitles("WEBVTT\n\n01:02.5 --> 01:04.250 line:0\nText\n")
         assertEquals(SubCue(62_500, 64_250, "Text"), vtt.single())
+    }
+
+    @Test
+    fun filtersOpenSubtitlesResults() {
+        fun sub(name: String, year: String, lang: String, dl: String, kind: String = "movie", fmt: String = "srt", s: String = "0", e: String = "0") =
+            """{"MovieName":"$name","MovieNameEng":"","MovieYear":"$year","MovieKind":"$kind","SubLanguageID":"$lang","SubDownloadsCnt":"$dl",
+               "SubFormat":"$fmt","SubDownloadLink":"https://x/$name$year$lang$dl.gz","SubEncoding":"CP1250","SeriesSeason":"$s","SeriesEpisode":"$e",
+               "MovieReleaseName":"Rel $dl","SubBad":"0"}"""
+        val raw = JSONArray("[" + listOf(
+            sub("Avatar", "2009", "cze", "100"),
+            sub("Avatar", "2009", "cze", "900"),
+            sub("Avatar: Fire and Ash", "2025", "cze", "5000"),
+            sub("Avatar", "2009", "eng", "50"),
+            sub("Avatar", "2009", "pol", "50"),
+            sub("Avatar", "2009", "cze", "70", fmt = "sub"),
+            sub("\\\"Stargate SG-1\\\" Avatar", "2004", "cze", "60", kind = "episode"),
+        ).joinToString(",") + "]")
+        val tracks = parseOpenSubtitles(raw, OpenSubtitles.Query("Avatar", 2009))
+        assertEquals(listOf(900, 100, 50), tracks.map { it.downloads })
+        assertEquals(listOf("CZ", "CZ", "EN"), tracks.map { it.code })
+        assertEquals(SubtitleSource.OpenSubtitles, tracks[0].source)
+
+        val eps = JSONArray("[" + listOf(
+            sub("\\\"Breaking Bad\\\" Pilot", "2008", "slo", "10", kind = "episode", s = "1", e = "1"),
+            sub("\\\"Breaking Bad\\\" Cat's in the Bag", "2008", "slo", "10", kind = "episode", s = "1", e = "2"),
+            sub("\\\"The Bad Guys: Breaking In\\\" X", "2025", "slo", "10", kind = "episode", s = "1", e = "1"),
+        ).joinToString(",") + "]")
+        val ep = parseOpenSubtitles(eps, OpenSubtitles.Query("Breaking Bad", 2008, 1, 1))
+        assertEquals(1, ep.size)
+        assertEquals("SK", ep[0].code)
+
+        // Streamuj k zvuku má přednost, jinak nejstahovanější online.
+        val en = StreamVariant("EN", "HD", "u")
+        val streamuj = SubtitleTrack("EN", "CZ", "s")
+        assertEquals("s", pickSubtitle(tracks + streamuj, en, "CZ")?.url)
+        assertEquals(tracks[0], pickSubtitle(tracks, en, "CZ"))
+    }
+
+    @Test
+    fun dropsSubtitleAds() {
+        val cues = parseSubtitles("1\n00:00:01,000 --> 00:00:03,000\nUnavení z hledání titulků?\nRay je vygeneruje: getray.app\n\n2\n00:00:04,000 --> 00:00:05,000\nAhoj\n")
+        assertEquals(listOf("Ahoj"), cues.map { it.text })
     }
 }

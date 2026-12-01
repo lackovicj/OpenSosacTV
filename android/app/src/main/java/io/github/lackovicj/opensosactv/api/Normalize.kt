@@ -162,5 +162,6 @@ fun normalizeSerialDetail(serialId: Int, raw: Any?, serialTitle: String?): Seria
         }.sortedBy { it.episode }.toList()
         Season(number, episodes)
     }.sortedBy { it.number }.toList()
-    return SerialDetail(serialId, seasons)
+    val info = obj.optJSONObject("info")?.let { runCatching { normalizeSerial(it) }.getOrNull() }
+    return SerialDetail(serialId, seasons, info)
 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -76,7 +77,11 @@ import io.github.lackovicj.opensosactv.api.Kind
 import io.github.lackovicj.opensosactv.api.MediaItem
 import io.github.lackovicj.opensosactv.api.StreamOptions
 import io.github.lackovicj.opensosactv.api.StreamVariant
+import io.github.lackovicj.opensosactv.api.OpenSubtitles
+import io.github.lackovicj.opensosactv.api.STREAM_QUALITIES
 import io.github.lackovicj.opensosactv.api.SUBTITLE_LANGUAGES
+import io.github.lackovicj.opensosactv.api.SubtitleSource
+import io.github.lackovicj.opensosactv.api.qualityName
 import io.github.lackovicj.opensosactv.api.SubCue
 import io.github.lackovicj.opensosactv.api.SubtitleTrack
 import io.github.lackovicj.opensosactv.api.activeCues
@@ -120,6 +125,10 @@ private class Session(
     val subtitle: SubtitleTrack?,
     val cues: List<SubCue>,
     val next: MediaItem?,
+    /** Co hledat na OpenSubtitles (původní název, rok, díl). */
+    val subtitleQueries: List<OpenSubtitles.Query>,
+    /** Titulky se mají zapnout samy (cizí zvuk a automatické titulky). */
+    val wantsSubtitles: Boolean,
 )
 
 @OptIn(UnstableApi::class)
@@ -177,6 +186,9 @@ fun PlayerScreen(route: Route.Play) {
     /** Posun titulků: kladný = titulky později. */
     var subOffsetMs by remember(route) { mutableLongStateOf(app.subtitleOffset(route.item.key)) }
     var subtitleView by remember { mutableStateOf<SubtitleView?>(null) }
+    /** Titulky z OpenSubtitles: null = ještě se hledají. */
+    var onlineTracks by remember(route) { mutableStateOf<List<SubtitleTrack>?>(null) }
+    var variant by remember(route) { mutableStateOf<StreamVariant?>(null) }
 
     fun showOverlay() {
         overlay = true
@@ -196,6 +208,7 @@ fun PlayerScreen(route: Route.Play) {
             session = s
             subtitle = s.subtitle
             cues = s.cues
+            variant = s.variant
             warning = s.options.warning
             stream.url = s.url
             stream.refresh = { runBlocking { app.streamuj.resolve(s.variant) } }
@@ -265,6 +278,33 @@ fun PlayerScreen(route: Route.Play) {
         }
     }
 
+    // Další titulky z OpenSubtitles na pozadí, přehrávání na ně nečeká.
+    LaunchedEffect(session) {
+        val s = session ?: return@LaunchedEffect
+        val found = try {
+            var result = emptyList<SubtitleTrack>()
+            for (q in s.subtitleQueries) {
+                result = OpenSubtitles.search(q)
+                if (result.isNotEmpty()) break
+            }
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+        onlineTracks = found
+        // Streamuj titulky v požadovaném jazyce neměl: vzít nejlepší online.
+        if (subtitle == null && s.wantsSubtitles) {
+            pickSubtitle(found, s.variant, app.preferences.subtitleLanguage)?.let { t ->
+                runCatching { loadCues(app, t) }.onSuccess {
+                    cues = it
+                    subtitle = t
+                }
+            }
+        }
+    }
+
     // Titulky podle pozice videa a posunu.
     LaunchedEffect(cues, subOffsetMs, subtitleView) {
         val view = subtitleView ?: return@LaunchedEffect
@@ -287,7 +327,7 @@ fun PlayerScreen(route: Route.Play) {
     LaunchedEffect(panel, controlsShown, subtitleView) {
         subtitleView?.setBottomPaddingFraction(
             when {
-                panel -> 0.58f
+                panel -> 0.62f
                 controlsShown -> 0.2f
                 else -> 0.06f
             },
@@ -356,6 +396,7 @@ fun PlayerScreen(route: Route.Play) {
                 player.setMediaItem(buildItem(s), pos)
                 player.prepare()
                 player.playWhenReady = true
+                variant = s.variant
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -375,6 +416,23 @@ fun PlayerScreen(route: Route.Play) {
                 warning = "Titulky se nepodařilo načíst: ${e.message}"
             }
         }
+    }
+
+    /** Titulky v jazyce: Streamuj k danému zvuku, jinak nejstahovanější. */
+    fun selectSubtitleLanguage(code: String?) {
+        val s = session ?: return
+        if (code == null) return selectSubtitle(null)
+        val all = s.options.subtitles + onlineTracks.orEmpty()
+        val v = variant ?: s.variant
+        val candidates = all.filter { it.code == code }
+        val best = candidates.firstOrNull { it.source == SubtitleSource.Streamuj && it.language == v.language }
+            ?: candidates.firstOrNull { it.source == SubtitleSource.Streamuj }
+            ?: candidates.maxByOrNull { it.downloads }
+        if (best == null) {
+            warning = if (onlineTracks == null) "Titulky ${subtitleLanguageName(code)} se ještě hledají…" else "Titulky ${subtitleLanguageName(code)} se nenašly."
+            return
+        }
+        selectSubtitle(best)
     }
 
     fun changeOffset(deltaMs: Long?) {
@@ -501,14 +559,20 @@ fun PlayerScreen(route: Route.Play) {
                     session?.let { s ->
                         OptionsPanel(
                             session = s,
+                            variant = variant ?: s.variant,
                             modifier = Modifier.align(Alignment.BottomCenter),
                             onVariant = { v ->
-                                panel = false
-                                runCatching { rootFocus.requestFocus() }
-                                reload { it.variant = v; it.url = app.streamuj.resolve(v) }
+                                if (v != (variant ?: s.variant)) {
+                                    panel = false
+                                    runCatching { rootFocus.requestFocus() }
+                                    reload { it.variant = v; it.url = app.streamuj.resolve(v) }
+                                }
                             },
+                            subtitles = s.options.subtitles + onlineTracks.orEmpty(),
+                            searching = onlineTracks == null,
                             subtitle = subtitle,
                             offsetMs = subOffsetMs,
+                            onSubtitleLanguage = ::selectSubtitleLanguage,
                             onSubtitle = ::selectSubtitle,
                             onOffset = ::changeOffset,
                             onNext = { s.next?.let { nav.replace(Route.Play(it, fromStart = true)) } },
@@ -603,52 +667,73 @@ private fun PlayBadge(modifier: Modifier) {
 @Composable
 private fun OptionsPanel(
     session: Session,
+    variant: StreamVariant,
     modifier: Modifier,
     onVariant: (StreamVariant) -> Unit,
+    subtitles: List<SubtitleTrack>,
+    searching: Boolean,
     subtitle: SubtitleTrack?,
     offsetMs: Long,
-    onSubtitle: (SubtitleTrack?) -> Unit,
+    onSubtitleLanguage: (String?) -> Unit,
+    onSubtitle: (SubtitleTrack) -> Unit,
     onOffset: (Long?) -> Unit,
     onNext: () -> Unit,
 ) {
     val first = remember { FocusRequester() }
+    val variants = session.options.variants
     Column(
         modifier
             .fillMaxWidth()
             .background(Color(0xF0101014))
-            .padding(horizontal = 48.dp, vertical = 22.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 48.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text("Zvuk a kvalita", style = MaterialTheme.typography.titleSmall, color = Ink2)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-            items(session.options.variants, key = { it.resolveUrl }) { v ->
-                val selected = v == session.variant
-                Chip(v.label, selected = selected, onClick = { onVariant(v) }, modifier = if (selected) Modifier.focusRequester(first) else Modifier)
+        // Zvuk: jazyky, které stream má. Kvalita: varianty zvoleného jazyka.
+        val languages = variants.map { it.language }.distinct()
+        OptionRow("Zvuk") {
+            items(languages) { lang ->
+                val selected = lang == variant.language
+                Chip(lang, selected = selected, modifier = if (selected) Modifier.focusRequester(first) else Modifier, onClick = {
+                    pickVariant(variants.filter { it.language == lang }, listOf(lang), variant.quality)?.let(onVariant)
+                })
             }
         }
-        if (session.options.subtitles.isNotEmpty()) {
-            Text("Titulky", style = MaterialTheme.typography.titleSmall, color = Ink2)
-            // CZ, SK, ENG, pak ostatní; u více stop stejného jazyka i jazyk zvuku.
-            val tracks = session.options.subtitles.sortedBy { SUBTITLE_LANGUAGES.indexOf(it.code).let { i -> if (i < 0) 99 else i } }
-            val counts = tracks.groupingBy { it.code }.eachCount()
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                item { Chip("Vypnuté", selected = subtitle == null, onClick = { onSubtitle(null) }) }
-                items(tracks, key = { it.url }) { t ->
-                    val name = subtitleLanguageName(t.code)
-                    Chip(if ((counts[t.code] ?: 0) > 1) "$name · zvuk ${t.language}" else name, selected = t == subtitle, onClick = { onSubtitle(t) })
+        val qualities = variants.filter { it.language == variant.language }
+            .sortedBy { STREAM_QUALITIES.indexOf(it.quality).let { i -> if (i < 0) 99 else i } }
+        OptionRow("Kvalita") {
+            items(qualities, key = { it.resolveUrl }) { v ->
+                Chip(qualityName(v.quality), selected = v == variant, onClick = { onVariant(v) })
+            }
+        }
+
+        // Titulky: jazyk, pak konkrétní zdroj (když jedny nesedí, zkusit jiné).
+        val codes = (SUBTITLE_LANGUAGES + subtitles.map { it.code }).distinct()
+        OptionRow("Titulky") {
+            item { Chip("Vypnuté", selected = subtitle == null, onClick = { onSubtitleLanguage(null) }) }
+            items(codes) { code ->
+                val count = subtitles.count { it.code == code }
+                val name = subtitleLanguageName(code)
+                Chip(if (count > 1) "$name · $count" else name, selected = subtitle?.code == code, onClick = { onSubtitleLanguage(code) })
+            }
+            if (searching) item { Text("hledám další…", color = Ink2, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp)) }
+        }
+        if (subtitle != null) {
+            val sources = subtitles.filter { it.code == subtitle.code }
+            if (sources.size > 1) {
+                OptionRow("Zdroj") {
+                    itemsIndexed(sources, key = { _, t -> t.url }) { i, t ->
+                        Chip(sourceLabel(t, i), selected = t == subtitle, onClick = { onSubtitle(t) })
+                    }
                 }
             }
-            if (subtitle != null) {
-                Text("Posun titulků: ${formatOffset(offsetMs)}   (+ = titulky později)", style = MaterialTheme.typography.titleSmall, color = Ink2)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                    item { Chip("−5 s", selected = false, onClick = { onOffset(-5_000) }) }
-                    item { Chip("−0,5 s", selected = false, onClick = { onOffset(-500) }) }
-                    item { Chip("−0,1 s", selected = false, onClick = { onOffset(-100) }) }
-                    item { Chip("+0,1 s", selected = false, onClick = { onOffset(100) }) }
-                    item { Chip("+0,5 s", selected = false, onClick = { onOffset(500) }) }
-                    item { Chip("+5 s", selected = false, onClick = { onOffset(5_000) }) }
-                    item { Chip("Vynulovat", selected = offsetMs == 0L, onClick = { onOffset(null) }) }
-                }
+            OptionRow("Posun ${formatOffset(offsetMs)}") {
+                item { Chip("−5 s", selected = false, onClick = { onOffset(-5_000) }) }
+                item { Chip("−0,5 s", selected = false, onClick = { onOffset(-500) }) }
+                item { Chip("−0,1 s", selected = false, onClick = { onOffset(-100) }) }
+                item { Chip("+0,1 s", selected = false, onClick = { onOffset(100) }) }
+                item { Chip("+0,5 s", selected = false, onClick = { onOffset(500) }) }
+                item { Chip("+5 s", selected = false, onClick = { onOffset(5_000) }) }
+                item { Chip("Vynulovat", selected = offsetMs == 0L, onClick = { onOffset(null) }) }
             }
         }
         session.next?.let { next ->
@@ -656,6 +741,26 @@ private fun OptionsPanel(
         }
     }
     LaunchedEffect(Unit) { withFrameNanos { }; runCatching { first.requestFocus() } }
+}
+
+/** Řádek panelu: popisek vlevo, volby vedle. */
+@Composable
+private fun OptionRow(label: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.titleSmall, color = Ink2, maxLines = 1, modifier = Modifier.width(128.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 3.dp), content = content)
+    }
+}
+
+/** „Streamuj“, nebo „OpenSubtitles 2 · 40k · Avatar.2009.BluRay…“. */
+private fun sourceLabel(t: SubtitleTrack, index: Int): String {
+    if (t.source == SubtitleSource.Streamuj) return "Streamuj"
+    val downloads = when {
+        t.downloads >= 1000 -> "${t.downloads / 1000}k"
+        else -> t.downloads.toString()
+    }
+    val detail = t.detail?.let { " · " + it.take(26) }.orEmpty()
+    return "OS ${index + 1} · $downloads↓$detail"
 }
 
 @Composable
@@ -693,17 +798,25 @@ private suspend fun prepare(app: AppModel, route: Route.Play): Session {
     val variant = pickVariant(options.variants, prefs.languages, prefs.quality)
         ?: throw IllegalStateException(options.warning ?: "Žádný dostupný stream.")
     val url = app.streamuj.resolve(variant)
-    val subtitle = if (prefs.autoSubtitles) pickSubtitle(options, variant, prefs.subtitleLanguage) else null
+    val wantsSubtitles = prefs.autoSubtitles
+    val subtitle = if (wantsSubtitles) pickSubtitle(options.subtitles, variant, prefs.subtitleLanguage) else null
     val cues = subtitle?.let { runCatching { loadCues(app, it) }.getOrNull() }
 
-    val next = if (fresh.kind == Kind.Episode) {
-        fresh.serialId?.let { sid ->
-            runCatching { app.sosac.serialEpisodes(sid, fresh.serialTitle) }.getOrNull()?.let { findNextEpisode(it, fresh) }
-        }
+    val detail = if (fresh.kind == Kind.Episode) {
+        fresh.serialId?.let { sid -> runCatching { app.sosac.serialEpisodes(sid, fresh.serialTitle) }.getOrNull() }
     } else {
         null
     }
-    return Session(fresh, options, variant, url, subtitle.takeIf { cues != null }, cues.orEmpty(), next)
+    val next = detail?.let { findNextEpisode(it, fresh) }
+    // OpenSubtitles zná hlavně původní (anglické) názvy, český je záloha.
+    val queries = if (fresh.kind == Kind.Episode) {
+        val info = detail?.info
+        listOfNotNull(info?.originalTitle, info?.title, fresh.serialTitle).distinct()
+            .map { OpenSubtitles.Query(it, info?.year, fresh.season, fresh.episode) }
+    } else {
+        listOfNotNull(fresh.originalTitle, fresh.title).distinct().map { OpenSubtitles.Query(it, fresh.year) }
+    }
+    return Session(fresh, options, variant, url, subtitle.takeIf { cues != null }, cues.orEmpty(), next, queries, wantsSubtitles && variant.language != prefs.subtitleLanguage)
 }
 
 private suspend fun loadCues(app: AppModel, track: SubtitleTrack): List<SubCue> {

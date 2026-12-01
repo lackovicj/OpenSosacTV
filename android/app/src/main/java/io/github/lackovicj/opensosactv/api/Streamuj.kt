@@ -32,10 +32,25 @@ data class StreamVariant(
     val label: String get() = "$language · ${qualityName(quality)}"
 }
 
-data class SubtitleTrack(val language: String, val label: String, val url: String) {
+data class SubtitleTrack(
+    /** U Streamuj jazyk zvuku, ke kterému titulky patří. */
+    val language: String,
+    val label: String,
+    val url: String,
+    val source: SubtitleSource = SubtitleSource.Streamuj,
+    /** Jazyk titulků, když ho zdroj říká přímo (OpenSubtitles). */
+    val langCode: String? = null,
+    /** Verze titulků (release, formát), pro rozlišení více zdrojů. */
+    val detail: String? = null,
+    val downloads: Int = 0,
+    /** Kódování podle zdroje, jinak se odhadne. */
+    val encoding: String? = null,
+) {
     /** Jazyk titulků (CZ / SK / EN), Streamuj ho posílá jako název stopy. */
-    val code: String get() = subtitleCode(label)
+    val code: String get() = langCode ?: subtitleCode(label)
 }
+
+enum class SubtitleSource(val title: String) { Streamuj("Streamuj"), OpenSubtitles("OpenSubtitles") }
 
 /** Jazyky titulků, které jde vybrat. */
 val SUBTITLE_LANGUAGES = listOf("CZ", "SK", "EN")
@@ -120,6 +135,7 @@ class StreamujApi(private val provider: String, private val credentials: Credent
 
     /** Titulky jako UTF-8 text (české SRT bývají ve windows-1250). */
     suspend fun subtitleText(track: SubtitleTrack): String {
+        if (track.source == SubtitleSource.OpenSubtitles) return OpenSubtitles.download(track)
         val url = track.url.toHttpUrlOrNull() ?: throw ApiException(ApiException.Kind.Parse, "Neplatný odkaz na titulky")
         return decodeSubtitles(Http.bytes(url))
     }
@@ -168,9 +184,10 @@ fun pickVariant(variants: List<StreamVariant>, languages: List<String>, quality:
 
 /**
  * Titulky v jazyce [language], jen když zvuk není ve stejném jazyce. Když
- * chybí, poslouží čeština místo slovenštiny a naopak.
+ * chybí, poslouží čeština místo slovenštiny a naopak. Přednost mají titulky
+ * Streamuj k danému zvuku (sedí na video), pak ostatní zdroje.
  */
-fun pickSubtitle(options: StreamOptions, variant: StreamVariant, language: String): SubtitleTrack? {
+fun pickSubtitle(tracks: List<SubtitleTrack>, variant: StreamVariant, language: String): SubtitleTrack? {
     val wanted = language.uppercase()
     if (variant.language == wanted) return null
     val fallback = when (wanted) {
@@ -178,10 +195,13 @@ fun pickSubtitle(options: StreamOptions, variant: StreamVariant, language: Strin
         "SK" -> "CZ"
         else -> null
     }
-    val forVariant = options.subtitles.filter { it.language == variant.language }
     for (code in listOfNotNull(wanted, fallback)) {
         if (variant.language == code) return null
-        (forVariant.firstOrNull { it.code == code } ?: options.subtitles.firstOrNull { it.code == code })?.let { return it }
+        val candidates = tracks.filter { it.code == code }
+        val best = candidates.firstOrNull { it.source == SubtitleSource.Streamuj && it.language == variant.language }
+            ?: candidates.firstOrNull { it.source == SubtitleSource.Streamuj }
+            ?: candidates.maxByOrNull { it.downloads }
+        if (best != null) return best
     }
     return null
 }
@@ -191,6 +211,12 @@ data class SubCue(val startMs: Long, val endMs: Long, val text: String)
 
 private val CUE_TIME = Regex(
     """(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})\s*-->\s*(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})""",
+)
+
+/** Reklamy, které do titulků vkládají servery s titulky. */
+private val SUBTITLE_AD = Regex(
+    """opensubtitles|getray\.app|osdb\.link|addic7ed|podnapisi|www\.[a-z0-9-]+\.[a-z]{2,4}|https?://""",
+    RegexOption.IGNORE_CASE,
 )
 
 /** SRT i WebVTT → titulky seřazené podle začátku. */
@@ -215,7 +241,7 @@ fun parseSubtitles(text: String): List<SubCue> {
         }
         // {\an8} a podobné značky z ASS nic neznamenají.
         val clean = body.toString().replace(Regex("""\{\\[^}]*\}"""), "").trim()
-        if (clean.isNotEmpty() && end > start) cues += SubCue(start, end, clean)
+        if (clean.isNotEmpty() && end > start && !SUBTITLE_AD.containsMatchIn(clean)) cues += SubCue(start, end, clean)
     }
     return cues.sortedBy { it.startMs }
 }
