@@ -1,7 +1,6 @@
 package io.github.lackovicj.opensosactv.ui.screens
 
-import android.content.Context
-import android.net.Uri
+import android.text.Html
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -53,7 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
-import androidx.media3.common.MimeTypes
+import androidx.media3.common.text.Cue
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -66,6 +65,7 @@ import kotlinx.coroutines.runBlocking
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import androidx.tv.material3.Button
 import androidx.tv.material3.Icon
 import androidx.compose.material.icons.Icons
@@ -76,10 +76,14 @@ import io.github.lackovicj.opensosactv.api.Kind
 import io.github.lackovicj.opensosactv.api.MediaItem
 import io.github.lackovicj.opensosactv.api.StreamOptions
 import io.github.lackovicj.opensosactv.api.StreamVariant
+import io.github.lackovicj.opensosactv.api.SUBTITLE_LANGUAGES
+import io.github.lackovicj.opensosactv.api.SubCue
 import io.github.lackovicj.opensosactv.api.SubtitleTrack
+import io.github.lackovicj.opensosactv.api.activeCues
+import io.github.lackovicj.opensosactv.api.parseSubtitles
+import io.github.lackovicj.opensosactv.api.subtitleLanguageName
 import io.github.lackovicj.opensosactv.api.findNextEpisode
 import io.github.lackovicj.opensosactv.api.formatEpisodeCode
-import io.github.lackovicj.opensosactv.api.md5
 import io.github.lackovicj.opensosactv.api.normalizePosition
 import io.github.lackovicj.opensosactv.api.pickSubtitle
 import io.github.lackovicj.opensosactv.api.pickVariant
@@ -99,7 +103,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import androidx.media3.common.MediaItem as ExoItem
 
 private sealed interface Phase {
@@ -114,8 +117,8 @@ private class Session(
     val options: StreamOptions,
     var variant: StreamVariant,
     var url: String,
-    var subtitle: SubtitleTrack?,
-    var subtitleFile: File?,
+    val subtitle: SubtitleTrack?,
+    val cues: List<SubCue>,
     val next: MediaItem?,
 )
 
@@ -142,6 +145,12 @@ fun PlayerScreen(route: Route.Play) {
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
+            .apply {
+                // Titulky kreslí obrazovka sama (kvůli posunu), vložené stopy z videa ne.
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+            }
     }
     /** Kde přehrávání skončilo, pro „Zkusit znovu“ po chybě. */
     var resumeAfterErrorMs by remember(route) { mutableLongStateOf(-1L) }
@@ -163,6 +172,12 @@ fun PlayerScreen(route: Route.Play) {
     val reporter = remember(route) { ProgressReporter(app, route.item) }
     val rootFocus = remember { FocusRequester() }
 
+    var subtitle by remember(route) { mutableStateOf<SubtitleTrack?>(null) }
+    var cues by remember(route) { mutableStateOf<List<SubCue>>(emptyList()) }
+    /** Posun titulků: kladný = titulky později. */
+    var subOffsetMs by remember(route) { mutableLongStateOf(app.subtitleOffset(route.item.key)) }
+    var subtitleView by remember { mutableStateOf<SubtitleView?>(null) }
+
     fun showOverlay() {
         overlay = true
         overlayToken++
@@ -177,8 +192,10 @@ fun PlayerScreen(route: Route.Play) {
     LaunchedEffect(route, attempt) {
         phase = Phase.Preparing
         try {
-            val s = prepare(app, context, route)
+            val s = prepare(app, route)
             session = s
+            subtitle = s.subtitle
+            cues = s.cues
             warning = s.options.warning
             stream.url = s.url
             stream.refresh = { runBlocking { app.streamuj.resolve(s.variant) } }
@@ -246,6 +263,35 @@ fun PlayerScreen(route: Route.Play) {
             if (player.isPlaying) reporter.tick(player.currentPosition, currentDurationSec())
             delay(if (overlay) 500 else 2000)
         }
+    }
+
+    // Titulky podle pozice videa a posunu.
+    LaunchedEffect(cues, subOffsetMs, subtitleView) {
+        val view = subtitleView ?: return@LaunchedEffect
+        view.setCues(emptyList())
+        if (cues.isEmpty()) return@LaunchedEffect
+        var shown: List<SubCue> = emptyList()
+        while (isActive) {
+            val now = activeCues(cues, player.currentPosition - subOffsetMs)
+            if (now != shown) {
+                shown = now
+                view.setCues(if (now.isEmpty()) emptyList() else listOf(toCue(now)))
+            }
+            delay(100)
+        }
+    }
+
+    // S otevřeným panelem titulky nad ním, ať jde vidět, jak sedí posun.
+    // S ovládáním nad časovou osou, ať se nepřekrývají.
+    val controlsShown = phase == Phase.Ready && overlay
+    LaunchedEffect(panel, controlsShown, subtitleView) {
+        subtitleView?.setBottomPaddingFraction(
+            when {
+                panel -> 0.58f
+                controlsShown -> 0.2f
+                else -> 0.06f
+            },
+        )
     }
 
     // Ovládání se samo schová, když video hraje.
@@ -316,6 +362,24 @@ fun PlayerScreen(route: Route.Play) {
                 warning = e.message
             }
         }
+    }
+
+    fun selectSubtitle(t: SubtitleTrack?) {
+        scope.launch {
+            try {
+                cues = if (t == null) emptyList() else loadCues(app, t)
+                subtitle = t
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                warning = "Titulky se nepodařilo načíst: ${e.message}"
+            }
+        }
+    }
+
+    fun changeOffset(deltaMs: Long?) {
+        subOffsetMs = if (deltaMs == null) 0 else (subOffsetMs + deltaMs).coerceIn(-600_000, 600_000)
+        app.setSubtitleOffset(route.item.key, subOffsetMs)
     }
 
     fun onKey(event: androidx.compose.ui.input.key.KeyEvent): Boolean {
@@ -389,20 +453,26 @@ fun PlayerScreen(route: Route.Play) {
                     isFocusable = false
                     isFocusableInTouchMode = false
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
-                    subtitleView?.apply {
-                        setStyle(
-                            CaptionStyleCompat(
-                                android.graphics.Color.WHITE,
-                                android.graphics.Color.TRANSPARENT,
-                                android.graphics.Color.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                                android.graphics.Color.BLACK,
-                                null,
-                            ),
-                        )
-                        setFractionalTextSize(0.058f)
-                        setBottomPaddingFraction(0.06f)
-                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        AndroidView(
+            factory = { ctx ->
+                SubtitleView(ctx).apply {
+                    setStyle(
+                        CaptionStyleCompat(
+                            android.graphics.Color.WHITE,
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                            android.graphics.Color.BLACK,
+                            null,
+                        ),
+                    )
+                    setFractionalTextSize(0.058f)
+                    setBottomPaddingFraction(0.06f)
+                    subtitleView = this
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -437,11 +507,10 @@ fun PlayerScreen(route: Route.Play) {
                                 runCatching { rootFocus.requestFocus() }
                                 reload { it.variant = v; it.url = app.streamuj.resolve(v) }
                             },
-                            onSubtitle = { t ->
-                                panel = false
-                                runCatching { rootFocus.requestFocus() }
-                                reload { it.subtitle = t; it.subtitleFile = t?.let { track -> subtitleFile(app, context, track) } }
-                            },
+                            subtitle = subtitle,
+                            offsetMs = subOffsetMs,
+                            onSubtitle = ::selectSubtitle,
+                            onOffset = ::changeOffset,
                             onNext = { s.next?.let { nav.replace(Route.Play(it, fromStart = true)) } },
                         )
                     }
@@ -536,7 +605,10 @@ private fun OptionsPanel(
     session: Session,
     modifier: Modifier,
     onVariant: (StreamVariant) -> Unit,
+    subtitle: SubtitleTrack?,
+    offsetMs: Long,
     onSubtitle: (SubtitleTrack?) -> Unit,
+    onOffset: (Long?) -> Unit,
     onNext: () -> Unit,
 ) {
     val first = remember { FocusRequester() }
@@ -556,10 +628,26 @@ private fun OptionsPanel(
         }
         if (session.options.subtitles.isNotEmpty()) {
             Text("Titulky", style = MaterialTheme.typography.titleSmall, color = Ink2)
+            // CZ, SK, ENG, pak ostatní; u více stop stejného jazyka i jazyk zvuku.
+            val tracks = session.options.subtitles.sortedBy { SUBTITLE_LANGUAGES.indexOf(it.code).let { i -> if (i < 0) 99 else i } }
+            val counts = tracks.groupingBy { it.code }.eachCount()
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                item { Chip("Vypnuté", selected = session.subtitle == null, onClick = { onSubtitle(null) }) }
-                items(session.options.subtitles, key = { it.url }) { t ->
-                    Chip("${t.language} · ${t.label}", selected = t == session.subtitle, onClick = { onSubtitle(t) })
+                item { Chip("Vypnuté", selected = subtitle == null, onClick = { onSubtitle(null) }) }
+                items(tracks, key = { it.url }) { t ->
+                    val name = subtitleLanguageName(t.code)
+                    Chip(if ((counts[t.code] ?: 0) > 1) "$name · zvuk ${t.language}" else name, selected = t == subtitle, onClick = { onSubtitle(t) })
+                }
+            }
+            if (subtitle != null) {
+                Text("Posun titulků: ${formatOffset(offsetMs)}   (+ = titulky později)", style = MaterialTheme.typography.titleSmall, color = Ink2)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+                    item { Chip("−5 s", selected = false, onClick = { onOffset(-5_000) }) }
+                    item { Chip("−0,5 s", selected = false, onClick = { onOffset(-500) }) }
+                    item { Chip("−0,1 s", selected = false, onClick = { onOffset(-100) }) }
+                    item { Chip("+0,1 s", selected = false, onClick = { onOffset(100) }) }
+                    item { Chip("+0,5 s", selected = false, onClick = { onOffset(500) }) }
+                    item { Chip("+5 s", selected = false, onClick = { onOffset(5_000) }) }
+                    item { Chip("Vynulovat", selected = offsetMs == 0L, onClick = { onOffset(null) }) }
                 }
             }
         }
@@ -587,7 +675,7 @@ private fun FailedBox(message: String, onRetry: () -> Unit, onBack: () -> Unit) 
 
 // ------------------------------------------------------------- logika
 
-private suspend fun prepare(app: AppModel, context: Context, route: Route.Play): Session {
+private suspend fun prepare(app: AppModel, route: Route.Play): Session {
     val item = route.item
     // Čerstvá data kvůli aktuální pozici (mohla se změnit na jiném zařízení).
     val fresh = if (app.isLoggedIn) {
@@ -605,8 +693,8 @@ private suspend fun prepare(app: AppModel, context: Context, route: Route.Play):
     val variant = pickVariant(options.variants, prefs.languages, prefs.quality)
         ?: throw IllegalStateException(options.warning ?: "Žádný dostupný stream.")
     val url = app.streamuj.resolve(variant)
-    val subtitle = if (prefs.autoSubtitles) pickSubtitle(options, variant, prefs.languages) else null
-    val subFile = subtitle?.let { runCatching { subtitleFile(app, context, it) }.getOrNull() }
+    val subtitle = if (prefs.autoSubtitles) pickSubtitle(options, variant, prefs.subtitleLanguage) else null
+    val cues = subtitle?.let { runCatching { loadCues(app, it) }.getOrNull() }
 
     val next = if (fresh.kind == Kind.Episode) {
         fresh.serialId?.let { sid ->
@@ -615,37 +703,29 @@ private suspend fun prepare(app: AppModel, context: Context, route: Route.Play):
     } else {
         null
     }
-    return Session(fresh, options, variant, url, subtitle, subFile, next)
+    return Session(fresh, options, variant, url, subtitle.takeIf { cues != null }, cues.orEmpty(), next)
 }
 
-/** Titulky převedené do UTF-8 v cache (ExoPlayer čte SRT jen jako UTF-8). */
-private suspend fun subtitleFile(app: AppModel, context: Context, track: SubtitleTrack): File {
+private suspend fun loadCues(app: AppModel, track: SubtitleTrack): List<SubCue> {
     val text = app.streamuj.subtitleText(track)
-    return withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "subtitles").apply { mkdirs() }
-        val ext = if (text.trimStart().startsWith("WEBVTT")) "vtt" else "srt"
-        File(dir, "${md5(track.url)}.$ext").apply { writeText(text, Charsets.UTF_8) }
-    }
+    return withContext(Dispatchers.Default) { parseSubtitles(text) }
 }
 
-private fun buildItem(s: Session): ExoItem = ExoItem.Builder()
-    .setUri(s.url)
-    .apply {
-        val file = s.subtitleFile
-        if (file != null) {
-            val mime = if (file.extension == "vtt") MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
-            setSubtitleConfigurations(
-                listOf(
-                    ExoItem.SubtitleConfiguration.Builder(Uri.fromFile(file))
-                        .setMimeType(mime)
-                        .setLanguage("cs")
-                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED)
-                        .build(),
-                ),
-            )
-        }
-    }
-    .build()
+/** Současně viditelné titulky jako jeden blok (kurzíva a tučné z HTML značek). */
+@OptIn(UnstableApi::class)
+private fun toCue(cues: List<SubCue>): Cue {
+    val html = cues.joinToString("<br>") { it.text.replace("\n", "<br>") }
+    return Cue.Builder().setText(Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY)).build()
+}
+
+private fun formatOffset(ms: Long): String {
+    if (ms == 0L) return "0 s"
+    val sign = if (ms > 0) "+" else "−"
+    val abs = kotlin.math.abs(ms)
+    return sign + "%d,%d s".format(abs / 1000, (abs % 1000) / 100)
+}
+
+private fun buildItem(s: Session): ExoItem = ExoItem.Builder().setUri(s.url).build()
 
 /**
  * Ukládá pozici na Sosáč jako Kodi plugin: během přehrávání max jednou za

@@ -55,18 +55,33 @@ fun App(model: AppModel) {
         if (!model.isLoggedIn && !model.onboarded) nav.push(Route.Login)
     }
     CompositionLocalProvider(LocalApp provides model, LocalNav provides nav) {
+        // Stav obrazovek pod vrchní (posun seznamů, vybraná série) přežije
+        // otevření přehrávače, takže po návratu jde fokus na stejnou kartu.
+        val states = rememberSaveableStateHolder()
+        val known = remember { mutableSetOf<String>() }
         Box(Modifier.fillMaxSize().background(Bg)) {
             val top = nav.top
-            if (top == null) {
-                Root(nav)
-            } else {
-                CompositionLocalProvider(LocalFocusMemory provides nav.memory(top.id)) {
-                    when (top) {
-                        is Route.Detail -> DetailScreen(top.item)
-                        is Route.Play -> PlayerScreen(top)
-                        is Route.Login -> LoginScreen()
+            val id = top?.id ?: "root"
+            known += id
+            states.SaveableStateProvider(id) {
+                if (top == null) {
+                    Root(nav)
+                } else {
+                    CompositionLocalProvider(LocalFocusMemory provides nav.memory(top.id)) {
+                        when (top) {
+                            is Route.Detail -> DetailScreen(top.item)
+                            is Route.Play -> PlayerScreen(top)
+                            is Route.Login -> LoginScreen()
+                        }
                     }
                 }
+            }
+        }
+        LaunchedEffect(nav.stack.size, nav.top) {
+            val live = nav.stack.map { it.id }.toSet() + "root"
+            known.filter { it !in live }.forEach {
+                known.remove(it)
+                states.removeState(it)
             }
         }
     }

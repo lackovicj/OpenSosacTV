@@ -23,6 +23,8 @@ data class Preferences(
     /** UHD / FHD / HD / SD. */
     val quality: String = "FHD",
     val autoSubtitles: Boolean = true,
+    /** Jazyk titulků: CZ / SK / EN. */
+    val subtitleLanguage: String = "CZ",
 )
 
 /**
@@ -98,6 +100,7 @@ class AppModel(context: Context) {
             .putString("languages", p.languages.joinToString(","))
             .putString("quality", p.quality)
             .putBoolean("autoSubtitles", p.autoSubtitles)
+            .putString("subtitleLanguage", p.subtitleLanguage)
             .apply()
     }
 
@@ -130,5 +133,11 @@ class AppModel(context: Context) {
         languages = prefs.getString("languages", null)?.split(',')?.filter { it.isNotBlank() } ?: Preferences().languages,
         quality = prefs.getString("quality", null) ?: Preferences().quality,
         autoSubtitles = prefs.getBoolean("autoSubtitles", true),
+        subtitleLanguage = prefs.getString("subtitleLanguage", null) ?: Preferences().subtitleLanguage,
     )
+
+    /** Posun titulků v ms pro titul (podle ID), dokud aplikace běží. */
+    fun subtitleOffset(itemKey: String): Long = cached<Long>("suboffset-$itemKey") ?: 0L
+
+    fun setSubtitleOffset(itemKey: String, ms: Long) = putCache("suboffset-$itemKey", ms)
 }

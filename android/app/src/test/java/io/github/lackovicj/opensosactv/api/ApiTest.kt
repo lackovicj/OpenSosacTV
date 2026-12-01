@@ -84,8 +84,8 @@ class ApiTest {
         assertEquals("CZ titulky", o.subtitles.single().label)
         assertEquals("Přehraje se pouze část videa.", o.warning)
         val en = o.variants.first { it.language == "EN" }
-        assertEquals("CZ titulky", pickSubtitle(o, en, listOf("CZ"))?.label)
-        assertNull(pickSubtitle(o, o.variants.first { it.language == "CZ" }, listOf("CZ")))
+        assertEquals("CZ titulky", pickSubtitle(o, en, "CZ")?.label)
+        assertNull(pickSubtitle(o, o.variants.first { it.language == "CZ" }, "CZ"))
     }
 
     @Test
@@ -112,5 +112,40 @@ class ApiTest {
         val s = parseSettings(JSONObject("""{"domain":"evil.com/x?","streaming_provider":"www.streamuj.tv","current_topic":"Christmas|Vánoční filmy"}"""))
         assertEquals(DEFAULT_SOSAC_DOMAIN, s.sosacDomain)
         assertEquals("Vánoční filmy", s.currentTopic)
+    }
+
+    @Test
+    fun subtitleLanguages() {
+        assertEquals("CZ", subtitleCode("CZ"))
+        assertEquals("CZ", subtitleCode("CZ titulky"))
+        assertEquals("EN", subtitleCode("English"))
+        assertEquals("EN", subtitleCode("eng"))
+        assertEquals("SK", subtitleCode("Slovenské"))
+        assertEquals("PL", subtitleCode("pl"))
+        val o = StreamOptions(
+            listOf(StreamVariant("EN", "HD", "u"), StreamVariant("SK", "HD", "u2")),
+            listOf(SubtitleTrack("EN", "EN", "s-en"), SubtitleTrack("EN", "SK", "s-sk")),
+            null,
+        )
+        val en = o.variants[0]
+        assertNull(pickSubtitle(o, en, "EN"))
+        assertEquals("s-sk", pickSubtitle(o, en, "SK")?.url)
+        // CZ chybí → slovenské.
+        assertEquals("s-sk", pickSubtitle(o, en, "CZ")?.url)
+        // Zvuk SK a chci CZ: slovenštině rozumím, titulky ne.
+        assertNull(pickSubtitle(o, o.variants[1], "CZ"))
+    }
+
+    @Test
+    fun parsesSrtAndVtt() {
+        val srt = "\uFEFF1\r\n00:00:12,346 --> 00:00:15,098\r\n{\\an8}<i>Ahoj</i>\r\nsvete\r\n\r\n2\r\n00:00:15,500 --> 00:00:17,000\r\nDruhy\r\n"
+        val cues = parseSubtitles(srt)
+        assertEquals(2, cues.size)
+        assertEquals(SubCue(12_346, 15_098, "<i>Ahoj</i>\nsvete"), cues[0])
+        assertEquals(listOf(cues[0]), activeCues(cues, 13_000))
+        assertTrue(activeCues(cues, 15_200).isEmpty())
+        assertEquals(listOf(cues[1]), activeCues(cues, 15_500))
+        val vtt = parseSubtitles("WEBVTT\n\n01:02.5 --> 01:04.250 line:0\nText\n")
+        assertEquals(SubCue(62_500, 64_250, "Text"), vtt.single())
     }
 }

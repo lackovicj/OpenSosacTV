@@ -32,7 +32,29 @@ data class StreamVariant(
     val label: String get() = "$language · ${qualityName(quality)}"
 }
 
-data class SubtitleTrack(val language: String, val label: String, val url: String)
+data class SubtitleTrack(val language: String, val label: String, val url: String) {
+    /** Jazyk titulků (CZ / SK / EN), Streamuj ho posílá jako název stopy. */
+    val code: String get() = subtitleCode(label)
+}
+
+/** Jazyky titulků, které jde vybrat. */
+val SUBTITLE_LANGUAGES = listOf("CZ", "SK", "EN")
+
+/** Popisek jazyka pro UI: EN se ukazuje jako ENG. */
+fun subtitleLanguageName(code: String): String = if (code == "EN") "ENG" else code
+
+/** "CZ", "cze", "CZ titulky", "English" → CZ / EN…; jinak název velkými písmeny. */
+fun subtitleCode(label: String): String {
+    val tokens = label.lowercase().split(Regex("[^\\p{L}]+")).filter { it.isNotEmpty() }
+    for (t in tokens) {
+        when {
+            t in setOf("cz", "cs", "cze", "ces") || t.startsWith("czech") || t.startsWith("česk") || t.startsWith("cesk") -> return "CZ"
+            t in setOf("sk", "slk", "slo") || t.startsWith("slovak") || t.startsWith("slovens") -> return "SK"
+            t in setOf("en", "eng") || t.startsWith("english") || t.startsWith("angl") -> return "EN"
+        }
+    }
+    return label.trim().uppercase()
+}
 
 data class StreamOptions(val variants: List<StreamVariant>, val subtitles: List<SubtitleTrack>, val warning: String?)
 
@@ -144,14 +166,77 @@ fun pickVariant(variants: List<StreamVariant>, languages: List<String>, quality:
     return variants.first()
 }
 
-/** Titulky jen když audio není v prvním preferovaném jazyce. */
-fun pickSubtitle(options: StreamOptions, variant: StreamVariant, languages: List<String>): SubtitleTrack? {
-    val primary = languages.firstOrNull()?.uppercase() ?: return null
-    if (variant.language == primary) return null
+/**
+ * Titulky v jazyce [language], jen když zvuk není ve stejném jazyce. Když
+ * chybí, poslouží čeština místo slovenštiny a naopak.
+ */
+fun pickSubtitle(options: StreamOptions, variant: StreamVariant, language: String): SubtitleTrack? {
+    val wanted = language.uppercase()
+    if (variant.language == wanted) return null
+    val fallback = when (wanted) {
+        "CZ" -> "SK"
+        "SK" -> "CZ"
+        else -> null
+    }
     val forVariant = options.subtitles.filter { it.language == variant.language }
-    val pool = forVariant.ifEmpty { options.subtitles }
-    val wanted = primary.lowercase()
-    return pool.firstOrNull { it.label.lowercase().contains(wanted) || it.label.lowercase().startsWith("cz") } ?: pool.firstOrNull()
+    for (code in listOfNotNull(wanted, fallback)) {
+        if (variant.language == code) return null
+        (forVariant.firstOrNull { it.code == code } ?: options.subtitles.firstOrNull { it.code == code })?.let { return it }
+    }
+    return null
+}
+
+/** Jeden titulek: čas v ms a text (může obsahovat <i>, <b>, <font>). */
+data class SubCue(val startMs: Long, val endMs: Long, val text: String)
+
+private val CUE_TIME = Regex(
+    """(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})\s*-->\s*(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})""",
+)
+
+/** SRT i WebVTT → titulky seřazené podle začátku. */
+fun parseSubtitles(text: String): List<SubCue> {
+    fun ms(h: String?, m: String, s: String, f: String): Long =
+        ((h?.toLongOrNull() ?: 0) * 3600 + m.toLong() * 60 + s.toLong()) * 1000 + f.padEnd(3, '0').toLong()
+    val cues = mutableListOf<SubCue>()
+    val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+    var i = 0
+    while (i < lines.size) {
+        val m = CUE_TIME.find(lines[i])
+        i++
+        if (m == null) continue
+        val g = m.groupValues
+        val start = ms(g[1].ifEmpty { null }, g[2], g[3], g[4])
+        val end = ms(g[5].ifEmpty { null }, g[6], g[7], g[8])
+        val body = StringBuilder()
+        while (i < lines.size && lines[i].isNotBlank()) {
+            if (body.isNotEmpty()) body.append('\n')
+            body.append(lines[i].trim())
+            i++
+        }
+        // {\an8} a podobné značky z ASS nic neznamenají.
+        val clean = body.toString().replace(Regex("""\{\\[^}]*\}"""), "").trim()
+        if (clean.isNotEmpty() && end > start) cues += SubCue(start, end, clean)
+    }
+    return cues.sortedBy { it.startMs }
+}
+
+/** Titulky, které mají být vidět v čase [timeMs] (seznam seřazený podle začátku). */
+fun activeCues(cues: List<SubCue>, timeMs: Long): List<SubCue> {
+    // První titulek, který začíná po timeMs.
+    var lo = 0
+    var hi = cues.size
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (cues[mid].startMs <= timeMs) lo = mid + 1 else hi = mid
+    }
+    val out = ArrayList<SubCue>(2)
+    var j = lo - 1
+    // Překrývají se jen sousední titulky, stačí projít pár předchozích.
+    while (j >= 0 && j >= lo - 12) {
+        if (cues[j].endMs > timeMs) out.add(0, cues[j])
+        j--
+    }
+    return out
 }
 
 /** Neresumovat, když zbývá méně než 60 s nebo je zhlédnuto méně než 10 s. */

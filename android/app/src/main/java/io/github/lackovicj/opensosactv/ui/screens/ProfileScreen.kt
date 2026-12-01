@@ -1,5 +1,8 @@
 package io.github.lackovicj.opensosactv.ui.screens
 
+import io.github.lackovicj.opensosactv.api.SUBTITLE_LANGUAGES
+import io.github.lackovicj.opensosactv.api.subtitleLanguageName
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -85,6 +88,14 @@ fun ProfileScreen() {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Chip("Zapnuto", selected = prefs.autoSubtitles, onClick = { app.savePreferences(prefs.copy(autoSubtitles = true)) })
             Chip("Vypnuto", selected = !prefs.autoSubtitles, onClick = { app.savePreferences(prefs.copy(autoSubtitles = false)) })
+        }
+        Label("Jazyk titulků")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (code in SUBTITLE_LANGUAGES) {
+                Chip(subtitleLanguageName(code), selected = prefs.subtitleLanguage == code, onClick = {
+                    app.savePreferences(prefs.copy(subtitleLanguage = code))
+                })
+            }
         }
 
         Text("OpenSosacTV ${BuildConfig.VERSION_NAME} · neoficiální klient pro Sosáč a Streamuj.tv", style = MaterialTheme.typography.bodySmall, color = Ink3, modifier = Modifier.padding(top = 28.dp))
